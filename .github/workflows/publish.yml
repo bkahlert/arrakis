@@ -46,6 +46,7 @@ jobs:
     name: ${{ matrix.workspace }} / ${{ inputs.operation }}
     needs: verify-ci
     runs-on: ubuntu-24.04
+    environment: npm-release
     permissions:
       contents: read
       id-token: write
@@ -79,9 +80,11 @@ jobs:
           spec=$(jq -er '.[0].id' <<< "$manifest")
           filename=$(jq -er '.[0].filename' <<< "$manifest")
           integrity=$(jq -er '.[0].integrity' <<< "$manifest")
+          shasum=$(jq -er '.[0].shasum' <<< "$manifest")
           tarball="$RUNNER_TEMP/$filename"
           tar -tzf "$tarball"
-          printf 'spec=%s\ntarball=%s\nintegrity=%s\n' "$spec" "$tarball" "$integrity" >> "$GITHUB_OUTPUT"
+          printf 'spec=%s\ntarball=%s\nintegrity=%s\nshasum=%s\n' \
+            "$spec" "$tarball" "$integrity" "$shasum" >> "$GITHUB_OUTPUT"
           printf 'Packed %s with integrity %s.\n' "$spec" "$integrity" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check whether this version is already published
@@ -109,12 +112,22 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
           TARBALL: ${{ steps.pack.outputs.tarball }}
+          SPEC: ${{ steps.pack.outputs.spec }}
+          SHASUM: ${{ steps.pack.outputs.shasum }}
         run: |
           : "${NODE_AUTH_TOKEN:?Set the NPM_BOOTSTRAP_TOKEN Actions secret first}"
-          npm stage publish "$TARBALL" --access public --tag latest --ignore-scripts
+          if env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            npm stage publish "$TARBALL" --access public --ignore-scripts; then
+            exit 0
+          fi
+          staged=$(npm stage list "${SPEC%@*}" --json)
+          jq -e --arg spec "$SPEC" --arg shasum "$SHASUM" \
+            'any(.[]; "\(.packageName)@\(.version)" == $spec and .shasum == $shasum and .tag == "latest")' \
+            <<< "$staged" > /dev/null
+          printf 'Already staged for approval: %s.\n' "$SPEC" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish using npm trusted publishing
         if: inputs.operation == 'publish' && steps.registry.outputs.published == 'false'
         env:
           TARBALL: ${{ steps.pack.outputs.tarball }}
-        run: npm publish "$TARBALL" --access public --tag latest --ignore-scripts
+        run: npm publish "$TARBALL" --access public --ignore-scripts
