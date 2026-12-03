@@ -1,0 +1,133 @@
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: npm release operation
+        required: true
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - stage-first-release
+          - publish
+
+permissions: {}
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  verify-ci:
+    name: Verify CI on main
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - name: Require a successful main-branch CI run for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::Run this workflow from main.'
+            exit 1
+          fi
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --branch main --commit "$GITHUB_SHA" --event push \
+            --json conclusion --jq 'any(.[]; .conclusion == "success")')
+          if [[ "$passed" != true ]]; then
+            echo '::error::Wait for CI to succeed on this commit, then rerun.'
+            exit 1
+          fi
+
+  publish:
+    name: ${{ matrix.workspace }} / ${{ inputs.operation }}
+    needs: verify-ci
+    runs-on: ubuntu-24.04
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace:
+          - arrakis-desert
+          - arrakis-desert-1984
+          - arrakis-orbit
+          - arrakis-orbit-1984
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.0'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Pack the artifacts verified by CI
+        id: pack
+        env:
+          WORKSPACE: ${{ matrix.workspace }}
+        run: |
+          manifest=$(npm pack --workspace "packages/$WORKSPACE" --ignore-scripts \
+            --pack-destination "$RUNNER_TEMP" --json)
+          jq -e 'length == 1' <<< "$manifest" > /dev/null
+          spec=$(jq -er '.[0].id' <<< "$manifest")
+          filename=$(jq -er '.[0].filename' <<< "$manifest")
+          integrity=$(jq -er '.[0].integrity' <<< "$manifest")
+          shasum=$(jq -er '.[0].shasum' <<< "$manifest")
+          tarball="$RUNNER_TEMP/$filename"
+          tar -tzf "$tarball"
+          printf 'spec=%s\ntarball=%s\nintegrity=%s\nshasum=%s\n' \
+            "$spec" "$tarball" "$integrity" "$shasum" >> "$GITHUB_OUTPUT"
+          printf 'Packed %s with integrity %s.\n' "$spec" "$integrity" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check whether this version is already published
+        id: registry
+        if: inputs.operation != 'dry-run'
+        env:
+          SPEC: ${{ steps.pack.outputs.spec }}
+          INTEGRITY: ${{ steps.pack.outputs.integrity }}
+        run: |
+          if result=$(npm view "$SPEC" dist.integrity --json --prefer-online); then
+            if [[ $(jq -er . <<< "$result") != "$INTEGRITY" ]]; then
+              echo "::error::$SPEC already exists with different contents. Bump the package version."
+              exit 1
+            fi
+            printf 'Already published %s.\n' "$SPEC" >> "$GITHUB_STEP_SUMMARY"
+            echo 'published=true' >> "$GITHUB_OUTPUT"
+          elif jq -e '.error.code == "E404"' <<< "$result" > /dev/null; then
+            echo 'published=false' >> "$GITHUB_OUTPUT"
+          else
+            exit 1
+          fi
+
+      - name: Stage for approval on npmjs.com
+        if: inputs.operation == 'stage-first-release' && steps.registry.outputs.published == 'false'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          SPEC: ${{ steps.pack.outputs.spec }}
+          SHASUM: ${{ steps.pack.outputs.shasum }}
+        run: |
+          : "${NODE_AUTH_TOKEN:?Set the NPM_BOOTSTRAP_TOKEN Actions secret first}"
+          if env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            npm stage publish "$TARBALL" --access public --ignore-scripts; then
+            exit 0
+          fi
+          staged=$(npm stage list "${SPEC%@*}" --json)
+          jq -e --arg spec "$SPEC" --arg shasum "$SHASUM" \
+            'any(.[]; "\(.packageName)@\(.version)" == $spec and .shasum == $shasum and .tag == "latest")' \
+            <<< "$staged" > /dev/null
+          printf 'Already staged for approval: %s.\n' "$SPEC" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish using npm trusted publishing
+        if: inputs.operation == 'publish' && steps.registry.outputs.published == 'false'
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: npm publish "$TARBALL" --access public --ignore-scripts
