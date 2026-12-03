@@ -1,6 +1,6 @@
 {
   "name": "@bkahlert/arrakis-desert-1984",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Standalone Arrakis desert backgrounds: WebGL, native web component, and SVG",
   "scripts": {
