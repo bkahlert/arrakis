@@ -88,7 +88,8 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
       assert.deepEqual(removed.canvases, [0, 0])
       assert.deepEqual(removed.deleted, { textures: 4, programs: 2, buffers: 2 })
       await page.evaluate(() => document.body.append(...saved))
-      await page.waitForFunction(() => [...document.querySelectorAll('arrakis-orbit-1984')].every(element => element.shadowRoot.querySelector('.orbit-1984--ready')))
+      await page.waitForFunction(() => [...document.querySelectorAll('arrakis-orbit-1984')].every(element =>
+        element.shadowRoot.querySelector('.orbit-1984--ready')), null, { polling: 25 })
       const connected = await page.evaluate(() => ({
         pending: fixture.pending.size,
         canvases: saved.map(element => element.shadowRoot.querySelectorAll('canvas').length),
@@ -294,7 +295,9 @@ async function setup(browser, deferred = null, waitReady = true, gpuLimit = null
     }
   }, failFragment)
   await page.goto('http://orbit.test/', { waitUntil: 'domcontentloaded' })
-  await page.waitForFunction(() => [...document.querySelectorAll('arrakis-orbit-1984')].every(element => element.shadowRoot?.querySelector('canvas')))
-  if (waitReady) await page.waitForFunction(() => [...document.querySelectorAll('arrakis-orbit-1984')].every(element => element.shadowRoot.querySelector('.orbit-1984--ready')))
+  await page.waitForFunction(() => [...document.querySelectorAll('arrakis-orbit-1984')].every(element =>
+    element.shadowRoot?.querySelector('canvas')), null, { polling: 25 })
+  if (waitReady) await page.waitForFunction(() => [...document.querySelectorAll('arrakis-orbit-1984')].every(element =>
+    element.shadowRoot.querySelector('.orbit-1984--ready')), null, { polling: 25 })
   return page
 }
